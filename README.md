@@ -13,9 +13,3 @@ A clean, Material 3 Jetpack Compose Android phone app to download YouTube videos
 ## Requirements
 - Android Studio (Ladybug / 2024.2+ recommended) with JDK 17 and Android SDK 35
 - Android phone or emulator running Android 8.0 (API 26) or newer
-
-## How to Build & Run
-1. Open this folder (`YouTubeDownloader`) in **Android Studio**.
-2. Let Gradle sync download dependencies (`youtubedl-android`, `ffmpeg`, Compose, Coil).
-3. Connect an Android phone (USB debugging enabled) or start an Android Emulator.
-4. Click **Run ▶** in Android Studio to install and launch **TubeSave**.
