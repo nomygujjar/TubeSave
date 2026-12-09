@@ -3,4 +3,7 @@
     <external-path
         name="downloads"
         path="Download/TubeSave/" />
+    <cache-path
+        name="updates"
+        path="updates/" />
 </paths>

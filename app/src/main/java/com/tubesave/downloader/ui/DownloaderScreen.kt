@@ -48,11 +48,12 @@ import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
@@ -95,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.tubesave.downloader.BuildConfig
 import com.tubesave.downloader.data.DownloadPreset
 import com.tubesave.downloader.data.DownloadedFile
 import com.tubesave.downloader.data.VideoMetadata
@@ -115,6 +117,9 @@ fun DownloaderScreen(
     onDownloadClick: () -> Unit,
     onCancelDownload: () -> Unit,
     onUpdateExtractor: () -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onDismissAppUpdate: () -> Unit,
+    onDownloadAppUpdate: () -> Unit,
     onDismissError: () -> Unit,
     onSnackbarShown: () -> Unit,
     onOpenFile: (DownloadedFile) -> Unit,
@@ -127,6 +132,87 @@ fun DownloaderScreen(
     val coroutineScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var pendingDeleteFile by remember { mutableStateOf<DownloadedFile?>(null) }
+    var showUpdateMenu by remember { mutableStateOf(false) }
+
+    uiState.availableAppUpdate?.let { update ->
+        AlertDialog(
+            onDismissRequest = onDismissAppUpdate,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdateAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Update Available (${update.tagName})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "A new version of TubeSave is ready (${formatFileSize(update.sizeBytes)}).",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (update.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = update.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDownloadAppUpdate) {
+                    Text("Download & Install", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissAppUpdate) {
+                    Text("Later")
+                }
+            }
+        )
+    }
+
+    if (uiState.isDownloadingAppUpdate) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Downloading Update...") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val percent = (uiState.appUpdateDownloadProgress * 100f)
+                        .roundToInt()
+                        .coerceIn(0, 100)
+                    Text(
+                        text = if (uiState.appUpdateDownloadProgress >= 0f) {
+                            "Downloading APK from GitHub... $percent%"
+                        } else {
+                            "Downloading APK from GitHub..."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (uiState.appUpdateDownloadProgress >= 0f) {
+                        LinearProgressIndicator(
+                            progress = { uiState.appUpdateDownloadProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            strokeCap = StrokeCap.Round
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
 
     pendingDeleteFile?.let { fileToDelete ->
         AlertDialog(
@@ -206,7 +292,7 @@ fun DownloaderScreen(
                     }
                 },
                 actions = {
-                    if (uiState.isUpdatingExtractor) {
+                    if (uiState.isUpdatingExtractor || uiState.isCheckingAppUpdate) {
                         CircularProgressIndicator(
                             modifier = Modifier
                                 .padding(end = 16.dp)
@@ -214,14 +300,56 @@ fun DownloaderScreen(
                             strokeWidth = 2.5.dp
                         )
                     } else {
-                        IconButton(
-                            onClick = onUpdateExtractor,
-                            enabled = !uiState.isDownloading
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SystemUpdateAlt,
-                                contentDescription = "Update yt-dlp extractor"
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { showUpdateMenu = true },
+                                enabled = !uiState.isDownloading && !uiState.isDownloadingAppUpdate
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdateAlt,
+                                    contentDescription = "Updates menu"
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showUpdateMenu,
+                                onDismissRequest = { showUpdateMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Check for App Update")
+                                            Text(
+                                                text = "Current: v${BuildConfig.VERSION_NAME}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SystemUpdateAlt,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showUpdateMenu = false
+                                        onCheckAppUpdate()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Update yt-dlp Engine") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showUpdateMenu = false
+                                        onUpdateExtractor()
+                                    }
+                                )
+                            }
                         }
                     }
                 },
@@ -872,6 +1000,9 @@ fun DownloaderScreenIdlePreview() {
             onDownloadClick = {},
             onCancelDownload = {},
             onUpdateExtractor = {},
+            onCheckAppUpdate = {},
+            onDismissAppUpdate = {},
+            onDownloadAppUpdate = {},
             onDismissError = {},
             onSnackbarShown = {},
             onOpenFile = {},

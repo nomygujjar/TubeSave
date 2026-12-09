@@ -1,8 +1,12 @@
 package com.tubesave.downloader.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tubesave.downloader.BuildConfig
+import com.tubesave.downloader.data.AppUpdateInfo
+import com.tubesave.downloader.data.AppUpdater
 import com.tubesave.downloader.data.DownloadPreset
 import com.tubesave.downloader.data.DownloadedFile
 import com.tubesave.downloader.data.VideoMetadata
@@ -30,6 +34,11 @@ data class DownloaderUiState(
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
     val isUpdatingExtractor: Boolean = false,
+    val isCheckingAppUpdate: Boolean = false,
+    val availableAppUpdate: AppUpdateInfo? = null,
+    val isDownloadingAppUpdate: Boolean = false,
+    val appUpdateDownloadProgress: Float = -1f,
+    val pendingInstallApkUri: Uri? = null,
     val recentDownloads: List<DownloadedFile> = emptyList()
 )
 
@@ -282,6 +291,85 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
+    }
+
+    fun checkForAppUpdate() {
+        if (_uiState.value.isCheckingAppUpdate || _uiState.value.isDownloadingAppUpdate) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingAppUpdate = true, errorMessage = null) }
+            runCatching {
+                AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+            }.onSuccess { update ->
+                if (update != null) {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingAppUpdate = false,
+                            availableAppUpdate = update
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingAppUpdate = false,
+                            snackbarMessage = "TubeSave v${BuildConfig.VERSION_NAME} is already up to date."
+                        )
+                    }
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isCheckingAppUpdate = false,
+                        errorMessage = friendlyErrorMessage("Could not check for app updates", error)
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissAppUpdate() {
+        _uiState.update { it.copy(availableAppUpdate = null) }
+    }
+
+    fun downloadAndInstallAppUpdate() {
+        val update = _uiState.value.availableAppUpdate ?: return
+        if (_uiState.value.isDownloadingAppUpdate) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    availableAppUpdate = null,
+                    isDownloadingAppUpdate = true,
+                    appUpdateDownloadProgress = 0f,
+                    errorMessage = null
+                )
+            }
+            runCatching {
+                AppUpdater.downloadUpdateApk(getApplication(), update) { progress ->
+                    _uiState.update { it.copy(appUpdateDownloadProgress = progress) }
+                }
+            }.onSuccess { apkUri ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingAppUpdate = false,
+                        appUpdateDownloadProgress = -1f,
+                        pendingInstallApkUri = apkUri
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isDownloadingAppUpdate = false,
+                        appUpdateDownloadProgress = -1f,
+                        errorMessage = friendlyErrorMessage("Could not download app update", error)
+                    )
+                }
+            }
+        }
+    }
+
+    fun consumePendingInstallApk() {
+        _uiState.update { it.copy(pendingInstallApkUri = null) }
     }
 
     fun clearError() {
