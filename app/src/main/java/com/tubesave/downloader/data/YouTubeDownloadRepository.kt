@@ -17,13 +17,25 @@ class YouTubeDownloadRepository(private val context: Context) {
     private val app: TubeSaveApp
         get() = context.applicationContext as TubeSaveApp
 
+    private val ytdlpCacheDir: File
+        get() = File(context.cacheDir, "ytdlp_cache").apply { mkdirs() }
+
+    private fun applyCommonJsAndCacheOptions(request: YoutubeDLRequest) {
+        request.addOption("--cache-dir", ytdlpCacheDir.absolutePath)
+        val qjsBinary = File(context.applicationInfo.nativeLibraryDir, "libqjs.so")
+        if (qjsBinary.exists()) {
+            request.addOption("--js-runtimes", "quickjs:${qjsBinary.absolutePath}")
+        }
+        request.addOption("--remote-components", "ejs:github")
+    }
+
     suspend fun fetchVideoInfo(url: String): VideoMetadata = withContext(Dispatchers.IO) {
         ensureEngineReady()
         val platform = detectPlatform(url)
         val info = runWithYouTubeFallback(platform) { extraArgs ->
             val request = YoutubeDLRequest(url).apply {
                 addOption("--no-playlist")
-                addOption("--no-cache-dir")
+                applyCommonJsAndCacheOptions(this)
                 extraArgs.forEach { (k, v) ->
                     if (v != null) addOption(k, v) else addOption(k)
                 }
@@ -59,7 +71,7 @@ class YouTubeDownloadRepository(private val context: Context) {
             val strategies = if (platform == VideoPlatform.YOUTUBE) {
                 YOUTUBE_DOWNLOAD_STRATEGIES
             } else {
-                listOf(DownloadStrategy("Default", emptyList()))
+                listOf(DownloadStrategy("Default", emptyList(), usePresetFormat = true))
             }
 
             var lastError: Exception? = null
@@ -68,10 +80,16 @@ class YouTubeDownloadRepository(private val context: Context) {
             for ((index, strategy) in strategies.withIndex()) {
                 if (index > 0) {
                     tempDir.listFiles()?.forEach { it.deleteRecursively() }
-                    onProgress(-1f, -1L, "YouTube returned 403 — retrying (${strategy.label})...")
+                    onProgress(-1f, -1L, "Retrying with ${strategy.label}...")
                 }
 
-                val request = buildDownloadRequest(url, preset, tempDir, strategy.extraArgs)
+                val request = buildDownloadRequest(
+                    url = url,
+                    preset = preset,
+                    tempDir = tempDir,
+                    extraArgs = strategy.extraArgs,
+                    usePresetFormat = strategy.usePresetFormat
+                )
                 try {
                     YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                         onProgress(progress, etaInSeconds, line.orEmpty())
@@ -80,8 +98,8 @@ class YouTubeDownloadRepository(private val context: Context) {
                     break
                 } catch (error: Exception) {
                     lastError = error
-                    val isRetryable403 = isYouTube403OrClientError(error)
-                    if (!isRetryable403 || index == strategies.lastIndex) {
+                    val isRetryable = isYouTube403OrClientError(error)
+                    if (!isRetryable || index == strategies.lastIndex) {
                         throw error
                     }
                 }
@@ -124,50 +142,52 @@ class YouTubeDownloadRepository(private val context: Context) {
         url: String,
         preset: DownloadPreset,
         tempDir: File,
-        extraArgs: List<Pair<String, String?>>
+        extraArgs: List<Pair<String, String?>>,
+        usePresetFormat: Boolean
     ): YoutubeDLRequest {
         val outputTemplate = File(tempDir, "%(title).80s.%(ext)s").absolutePath
         return YoutubeDLRequest(url).apply {
             addOption("--no-mtime")
             addOption("--no-playlist")
-            addOption("--no-cache-dir")
             addOption("--restrict-filenames")
+            applyCommonJsAndCacheOptions(this)
             addOption("-o", outputTemplate)
 
-            when (preset) {
-                DownloadPreset.BEST_VIDEO -> {
-                    addOption(
-                        "-f",
-                        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
-                    )
-                    addOption("--merge-output-format", "mp4")
+            if (preset == DownloadPreset.AUDIO_MP3) {
+                addOption("-x")
+                addOption("--audio-format", "mp3")
+                addOption("--audio-quality", "0")
+            } else if (usePresetFormat) {
+                when (preset) {
+                    DownloadPreset.BEST_VIDEO -> {
+                        addOption(
+                            "-f",
+                            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+                        )
+                    }
+                    DownloadPreset.HD_1080P -> {
+                        addOption(
+                            "-f",
+                            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+                        )
+                    }
+                    DownloadPreset.HD_720P -> {
+                        addOption(
+                            "-f",
+                            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+                        )
+                    }
+                    DownloadPreset.SD_480P -> {
+                        addOption(
+                            "-f",
+                            "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
+                        )
+                    }
+                    DownloadPreset.AUDIO_MP3 -> Unit
                 }
-                DownloadPreset.HD_1080P -> {
-                    addOption(
-                        "-f",
-                        "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
-                    )
-                    addOption("--merge-output-format", "mp4")
-                }
-                DownloadPreset.HD_720P -> {
-                    addOption(
-                        "-f",
-                        "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
-                    )
-                    addOption("--merge-output-format", "mp4")
-                }
-                DownloadPreset.SD_480P -> {
-                    addOption(
-                        "-f",
-                        "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
-                    )
-                    addOption("--merge-output-format", "mp4")
-                }
-                DownloadPreset.AUDIO_MP3 -> {
-                    addOption("-x")
-                    addOption("--audio-format", "mp3")
-                    addOption("--audio-quality", "0")
-                }
+                addOption("--merge-output-format", "mp4")
+            } else {
+                addOption("--merge-output-format", "mp4")
             }
 
             extraArgs.forEach { (k, v) ->
@@ -183,7 +203,7 @@ class YouTubeDownloadRepository(private val context: Context) {
         val strategies = if (platform == VideoPlatform.YOUTUBE) {
             YOUTUBE_DOWNLOAD_STRATEGIES
         } else {
-            listOf(DownloadStrategy("Default", emptyList()))
+            listOf(DownloadStrategy("Default", emptyList(), usePresetFormat = true))
         }
         var lastError: Exception? = null
         for ((index, strategy) in strategies.withIndex()) {
@@ -204,7 +224,8 @@ class YouTubeDownloadRepository(private val context: Context) {
         return msg.contains("403", ignoreCase = true) ||
             msg.contains("Forbidden", ignoreCase = true) ||
             msg.contains("Requested format is not available", ignoreCase = true) ||
-            msg.contains("Signature extraction failed", ignoreCase = true)
+            msg.contains("Signature extraction failed", ignoreCase = true) ||
+            msg.contains("challenge", ignoreCase = true)
     }
 
     suspend fun saveSharedMedia(uri: Uri, mimeType: String?): DownloadedFile =
@@ -258,28 +279,32 @@ class YouTubeDownloadRepository(private val context: Context) {
 
     private data class DownloadStrategy(
         val label: String,
-        val extraArgs: List<Pair<String, String?>>
+        val extraArgs: List<Pair<String, String?>>,
+        val usePresetFormat: Boolean
     )
 
     companion object {
         private val YOUTUBE_DOWNLOAD_STRATEGIES = listOf(
             DownloadStrategy(
-                label = "Default",
-                extraArgs = emptyList()
+                label = "Default + QuickJS",
+                extraArgs = emptyList(),
+                usePresetFormat = true
             ),
             DownloadStrategy(
-                label = "Fallback 1",
+                label = "Android VR / TV fallback",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=android_vr,tv,web_embedded",
+                    "--extractor-args" to "youtube:player_client=android_vr,tv_simply,tv,web_embedded",
                     "--force-ipv4" to null
-                )
+                ),
+                usePresetFormat = true
             ),
             DownloadStrategy(
-                label = "Fallback 2",
+                label = "Universal format fallback",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=android,mweb,web",
+                    "--extractor-args" to "youtube:player_client=android_vr,web,mweb",
                     "--force-ipv4" to null
-                )
+                ),
+                usePresetFormat = false
             )
         )
     }
