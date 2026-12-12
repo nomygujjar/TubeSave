@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tubesave.downloader.data.DownloadedFile
+import com.tubesave.downloader.data.WhatsAppStatusItem
 import com.tubesave.downloader.ui.DownloaderScreen
 import com.tubesave.downloader.ui.DownloaderViewModel
 import com.tubesave.downloader.ui.theme.TubeSaveTheme
@@ -26,12 +27,15 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: DownloaderViewModel by viewModels()
     private var pendingInstallUri: Uri? = null
+    private var pendingStorageAction: (() -> Unit)? = null
 
     private val legacyStoragePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        val action = pendingStorageAction
+        pendingStorageAction = null
         if (granted) {
-            viewModel.startDownload()
+            action?.invoke()
         } else {
             Toast.makeText(
                 this,
@@ -48,6 +52,15 @@ class MainActivity : ComponentActivity() {
         if (uri != null && packageManager.canRequestPackageInstalls()) {
             pendingInstallUri = null
             launchApkInstaller(uri)
+        }
+    }
+
+    private val whatsAppFolderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val treeUri = result.data?.data
+        if (result.resultCode == RESULT_OK && treeUri != null) {
+            viewModel.onWhatsAppFolderGranted(treeUri)
         }
     }
 
@@ -68,10 +81,11 @@ class MainActivity : ComponentActivity() {
 
                 DownloaderScreen(
                     uiState = uiState,
+                    onTabSelected = viewModel::selectTab,
                     onUrlChange = viewModel::onUrlChange,
                     onPresetSelected = viewModel::onPresetSelected,
                     onFetchInfo = viewModel::fetchVideoInfo,
-                    onDownloadClick = ::requestDownload,
+                    onDownloadClick = { runWithLegacyStorageCheck(viewModel::startDownload) },
                     onCancelDownload = viewModel::cancelDownload,
                     onUpdateExtractor = viewModel::updateExtractor,
                     onCheckAppUpdate = viewModel::checkForAppUpdate,
@@ -81,7 +95,17 @@ class MainActivity : ComponentActivity() {
                     onSnackbarShown = viewModel::clearSnackbar,
                     onOpenFile = ::openDownloadedFile,
                     onShareFile = ::shareDownloadedFile,
-                    onDeleteFile = viewModel::deleteDownload
+                    onDeleteFile = viewModel::deleteDownload,
+                    onRefreshSaved = viewModel::refreshSavedDownloads,
+                    onSelectWhatsAppApp = viewModel::selectWhatsAppApp,
+                    onSelectStatusFilter = viewModel::selectStatusFilter,
+                    onGrantWhatsAppAccess = ::launchWhatsAppFolderPicker,
+                    onRefreshWhatsAppStatuses = viewModel::refreshWhatsAppStatuses,
+                    onSaveWhatsAppStatus = { status ->
+                        runWithLegacyStorageCheck { viewModel.saveWhatsAppStatus(status) }
+                    },
+                    onOpenStatus = ::openWhatsAppStatus,
+                    onShareStatus = ::shareWhatsAppStatus
                 )
             }
         }
@@ -93,24 +117,55 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (!sharedText.isNullOrBlank()) {
-                viewModel.onSharedTextReceived(sharedText)
+        if (intent?.action != Intent.ACTION_SEND) return
+        val type = intent.type ?: return
+
+        when {
+            type == "text/plain" -> {
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!sharedText.isNullOrBlank()) {
+                    viewModel.onSharedTextReceived(sharedText)
+                }
+            }
+            type.startsWith("video/") || type.startsWith("image/") -> {
+                val streamUri = getParcelableStreamUri(intent)
+                if (streamUri != null) {
+                    runWithLegacyStorageCheck {
+                        viewModel.onSharedMediaReceived(streamUri, type)
+                    }
+                }
             }
         }
     }
 
-    private fun requestDownload() {
+    @Suppress("DEPRECATION")
+    private fun getParcelableStreamUri(intent: Intent): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+    }
+
+    private fun launchWhatsAppFolderPicker() {
+        runCatching {
+            whatsAppFolderPickerLauncher.launch(viewModel.buildWhatsAppFolderPickerIntent())
+        }.onFailure {
+            Toast.makeText(this, "Could not open system folder picker.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun runWithLegacyStorageCheck(action: () -> Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            viewModel.startDownload()
+            action()
             return
         }
 
         val permission = Manifest.permission.WRITE_EXTERNAL_STORAGE
         if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
-            viewModel.startDownload()
+            action()
         } else {
+            pendingStorageAction = action
             legacyStoragePermissionLauncher.launch(permission)
         }
     }
@@ -148,8 +203,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openDownloadedFile(file: DownloadedFile) {
+        openUri(file.contentUri, file.mimeType)
+    }
+
+    private fun shareDownloadedFile(file: DownloadedFile) {
+        shareUri(file.contentUri, file.mimeType, "Share ${file.title}")
+    }
+
+    private fun openWhatsAppStatus(item: WhatsAppStatusItem) {
+        openUri(item.uri, item.mimeType)
+    }
+
+    private fun shareWhatsAppStatus(item: WhatsAppStatusItem) {
+        shareUri(item.uri, item.mimeType, "Share Status")
+    }
+
+    private fun openUri(uri: Uri, mimeType: String) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(file.contentUri, file.mimeType)
+            setDataAndType(uri, mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching {
@@ -159,14 +230,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun shareDownloadedFile(file: DownloadedFile) {
+    private fun shareUri(uri: Uri, mimeType: String, chooserTitle: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = file.mimeType
-            putExtra(Intent.EXTRA_STREAM, file.contentUri)
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching {
-            startActivity(Intent.createChooser(intent, "Share ${file.title}"))
+            startActivity(Intent.createChooser(intent, chooserTitle))
         }.onFailure {
             Toast.makeText(this, "Unable to share this file.", Toast.LENGTH_SHORT).show()
         }

@@ -1,6 +1,7 @@
 package com.tubesave.downloader.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,9 +10,15 @@ import com.tubesave.downloader.data.AppUpdateInfo
 import com.tubesave.downloader.data.AppUpdater
 import com.tubesave.downloader.data.DownloadPreset
 import com.tubesave.downloader.data.DownloadedFile
+import com.tubesave.downloader.data.StatusMediaFilter
 import com.tubesave.downloader.data.VideoMetadata
+import com.tubesave.downloader.data.VideoPlatform
+import com.tubesave.downloader.data.WhatsAppApp
+import com.tubesave.downloader.data.WhatsAppStatusItem
+import com.tubesave.downloader.data.WhatsAppStatusRepository
 import com.tubesave.downloader.data.YouTubeDownloadRepository
-import com.tubesave.downloader.data.extractYouTubeUrl
+import com.tubesave.downloader.data.detectPlatform
+import com.tubesave.downloader.data.extractVideoUrl
 import com.yausername.youtubedl_android.YoutubeDL.UpdateStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -22,8 +29,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+enum class AppTab(val label: String) {
+    LINKS("Links"),
+    WHATSAPP_STATUS("WA Status"),
+    SAVED("Saved")
+}
+
 data class DownloaderUiState(
+    val selectedTab: AppTab = AppTab.LINKS,
     val urlInput: String = "",
+    val detectedPlatform: VideoPlatform? = null,
     val selectedPreset: DownloadPreset = DownloadPreset.BEST_VIDEO,
     val isFetchingInfo: Boolean = false,
     val videoMetadata: VideoMetadata? = null,
@@ -39,12 +54,20 @@ data class DownloaderUiState(
     val isDownloadingAppUpdate: Boolean = false,
     val appUpdateDownloadProgress: Float = -1f,
     val pendingInstallApkUri: Uri? = null,
-    val recentDownloads: List<DownloadedFile> = emptyList()
+    val recentDownloads: List<DownloadedFile> = emptyList(),
+    // WhatsApp Status Saver
+    val selectedWhatsAppApp: WhatsAppApp = WhatsAppApp.WHATSAPP,
+    val statusFilter: StatusMediaFilter = StatusMediaFilter.ALL,
+    val hasWhatsAppAccess: Boolean = false,
+    val isLoadingStatuses: Boolean = false,
+    val whatsappStatuses: List<WhatsAppStatusItem> = emptyList(),
+    val savingStatusUri: Uri? = null
 )
 
 class DownloaderViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = YouTubeDownloadRepository(application)
+    private val statusRepository = WhatsAppStatusRepository(application)
 
     private val _uiState = MutableStateFlow(DownloaderUiState())
     val uiState: StateFlow<DownloaderUiState> = _uiState.asStateFlow()
@@ -57,6 +80,16 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         refreshSavedDownloads()
+        refreshWhatsAppStatuses()
+    }
+
+    fun selectTab(tab: AppTab) {
+        _uiState.update { it.copy(selectedTab = tab, errorMessage = null) }
+        when (tab) {
+            AppTab.WHATSAPP_STATUS -> refreshWhatsAppStatuses()
+            AppTab.SAVED -> refreshSavedDownloads()
+            AppTab.LINKS -> Unit
+        }
     }
 
     fun refreshSavedDownloads() {
@@ -67,10 +100,12 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onUrlChange(newUrl: String) {
+        val extracted = extractVideoUrl(newUrl)
         _uiState.update { state ->
-            val metadataMatches = state.videoMetadata?.url == extractYouTubeUrl(newUrl)
+            val metadataMatches = extracted != null && state.videoMetadata?.url == extracted
             state.copy(
                 urlInput = newUrl,
+                detectedPlatform = extracted?.let { detectPlatform(it) },
                 errorMessage = null,
                 videoMetadata = if (metadataMatches) state.videoMetadata else null
             )
@@ -78,10 +113,12 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onSharedTextReceived(sharedText: String) {
-        val extracted = extractYouTubeUrl(sharedText) ?: return
+        val extracted = extractVideoUrl(sharedText) ?: return
         _uiState.update {
             it.copy(
+                selectedTab = AppTab.LINKS,
                 urlInput = extracted,
+                detectedPlatform = detectPlatform(extracted),
                 errorMessage = null,
                 videoMetadata = null
             )
@@ -89,15 +126,38 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
         fetchVideoInfo()
     }
 
+    fun onSharedMediaReceived(uri: Uri, mimeType: String?) {
+        viewModelScope.launch {
+            runCatching {
+                repository.saveSharedMedia(uri, mimeType)
+            }.onSuccess { savedFile ->
+                _uiState.update { state ->
+                    state.copy(
+                        selectedTab = AppTab.SAVED,
+                        recentDownloads = listOf(savedFile) +
+                            state.recentDownloads.filterNot { it.contentUri == savedFile.contentUri },
+                        snackbarMessage = "Saved shared media to ${savedFile.savedLocation}"
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(errorMessage = friendlyErrorMessage("Could not save shared media", error))
+                }
+            }
+        }
+    }
+
     fun onPresetSelected(preset: DownloadPreset) {
         _uiState.update { it.copy(selectedPreset = preset) }
     }
 
     fun fetchVideoInfo() {
-        val validUrl = extractYouTubeUrl(_uiState.value.urlInput)
+        val validUrl = extractVideoUrl(_uiState.value.urlInput)
         if (validUrl == null) {
             _uiState.update {
-                it.copy(errorMessage = "Please enter a valid YouTube link (youtube.com or youtu.be).")
+                it.copy(
+                    errorMessage = "Please enter a valid video link (YouTube, Facebook, Instagram, TikTok, X, etc.)."
+                )
             }
             return
         }
@@ -107,6 +167,7 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     urlInput = validUrl,
+                    detectedPlatform = detectPlatform(validUrl),
                     isFetchingInfo = true,
                     errorMessage = null
                 )
@@ -135,10 +196,10 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
     fun startDownload() {
         if (_uiState.value.isDownloading) return
 
-        val validUrl = extractYouTubeUrl(_uiState.value.urlInput)
+        val validUrl = extractVideoUrl(_uiState.value.urlInput)
         if (validUrl == null) {
             _uiState.update {
-                it.copy(errorMessage = "Please enter a valid YouTube link before downloading.")
+                it.copy(errorMessage = "Please enter a valid video link before downloading.")
             }
             return
         }
@@ -155,6 +216,7 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     urlInput = validUrl,
+                    detectedPlatform = detectPlatform(validUrl),
                     isDownloading = true,
                     downloadProgress = -1f,
                     etaSeconds = -1L,
@@ -239,6 +301,119 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
         downloadJob?.cancel()
     }
 
+    // --- WhatsApp Status Saver ---
+
+    fun selectWhatsAppApp(app: WhatsAppApp) {
+        _uiState.update { it.copy(selectedWhatsAppApp = app, errorMessage = null) }
+        refreshWhatsAppStatuses()
+    }
+
+    fun selectStatusFilter(filter: StatusMediaFilter) {
+        _uiState.update { it.copy(statusFilter = filter) }
+    }
+
+    fun buildWhatsAppFolderPickerIntent(): Intent {
+        return statusRepository.buildOpenDocumentTreeIntent(_uiState.value.selectedWhatsAppApp)
+    }
+
+    fun onWhatsAppFolderGranted(treeUri: Uri) {
+        val app = _uiState.value.selectedWhatsAppApp
+        statusRepository.persistTreeUri(app, treeUri)
+        refreshWhatsAppStatuses()
+    }
+
+    fun refreshWhatsAppStatuses() {
+        val app = _uiState.value.selectedWhatsAppApp
+        val hasAccess = statusRepository.hasStatusAccess(app)
+        _uiState.update { it.copy(hasWhatsAppAccess = hasAccess) }
+        if (!hasAccess) {
+            _uiState.update { it.copy(whatsappStatuses = emptyList(), isLoadingStatuses = false) }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingStatuses = true) }
+            val savedNames = repository.loadSavedDownloads().map { it.fileName }.toSet()
+            runCatching {
+                statusRepository.loadStatuses(app, savedNames)
+            }.onSuccess { items ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingStatuses = false,
+                        whatsappStatuses = items
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingStatuses = false,
+                        errorMessage = friendlyErrorMessage("Could not read WhatsApp statuses", error)
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveWhatsAppStatus(item: WhatsAppStatusItem) {
+        if (_uiState.value.savingStatusUri != null) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(savingStatusUri = item.uri, errorMessage = null) }
+            runCatching {
+                statusRepository.saveStatusToDownloads(item)
+            }.onSuccess { savedFile ->
+                _uiState.update { state ->
+                    state.copy(
+                        savingStatusUri = null,
+                        whatsappStatuses = state.whatsappStatuses.map { current ->
+                            if (current.uri == item.uri) current.copy(isSaved = true) else current
+                        },
+                        recentDownloads = listOf(savedFile) +
+                            state.recentDownloads.filterNot { it.contentUri == savedFile.contentUri },
+                        snackbarMessage = "Status saved to ${savedFile.savedLocation}"
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        savingStatusUri = null,
+                        errorMessage = friendlyErrorMessage("Could not save status", error)
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Saved Files & Updates ---
+
+    fun deleteDownload(file: DownloadedFile) {
+        viewModelScope.launch {
+            runCatching {
+                repository.deleteDownload(file)
+            }.onSuccess { deleted ->
+                if (deleted) {
+                    _uiState.update { state ->
+                        state.copy(
+                            recentDownloads = state.recentDownloads.filterNot {
+                                it.contentUri == file.contentUri
+                            },
+                            snackbarMessage = "Deleted \"${file.title}\" from device storage."
+                        )
+                    }
+                    refreshWhatsAppStatuses()
+                } else {
+                    _uiState.update {
+                        it.copy(errorMessage = "Could not delete \"${file.title}\" from storage.")
+                    }
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(errorMessage = friendlyErrorMessage("Delete failed", error))
+                }
+            }
+        }
+    }
+
     fun updateExtractor() {
         if (_uiState.value.isUpdatingExtractor || _uiState.value.isDownloading) return
 
@@ -261,33 +436,6 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                         isUpdatingExtractor = false,
                         errorMessage = friendlyErrorMessage("Could not update yt-dlp", error)
                     )
-                }
-            }
-        }
-    }
-
-    fun deleteDownload(file: DownloadedFile) {
-        viewModelScope.launch {
-            runCatching {
-                repository.deleteDownload(file)
-            }.onSuccess { deleted ->
-                if (deleted) {
-                    _uiState.update { state ->
-                        state.copy(
-                            recentDownloads = state.recentDownloads.filterNot {
-                                it.contentUri == file.contentUri
-                            },
-                            snackbarMessage = "Deleted \"${file.title}\" from device storage."
-                        )
-                    }
-                } else {
-                    _uiState.update {
-                        it.copy(errorMessage = "Could not delete \"${file.title}\" from storage.")
-                    }
-                }
-            }.onFailure { error ->
-                _uiState.update {
-                    it.copy(errorMessage = friendlyErrorMessage("Delete failed", error))
                 }
             }
         }
@@ -387,7 +535,11 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
             trimmed.contains("Saving to Downloads", ignoreCase = true) -> trimmed
             trimmed.contains("[Merger]", ignoreCase = true) -> "Merging video and audio..."
             trimmed.contains("[ExtractAudio]", ignoreCase = true) -> "Converting audio to MP3..."
-            trimmed.contains("[youtube]", ignoreCase = true) -> "Fetching stream details..."
+            trimmed.contains("[facebook", ignoreCase = true) -> "Fetching Facebook video..."
+            trimmed.contains("[instagram", ignoreCase = true) -> "Fetching Instagram media..."
+            trimmed.contains("[tiktok", ignoreCase = true) -> "Fetching TikTok video..."
+            trimmed.contains("[twitter", ignoreCase = true) -> "Fetching X / Twitter video..."
+            trimmed.contains("[youtube", ignoreCase = true) -> "Fetching YouTube stream..."
             trimmed.contains("[download]", ignoreCase = true) -> "Downloading media..."
             else -> fallback
         }
@@ -402,10 +554,13 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
             .orEmpty()
         val detail = lines.firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
             ?: lines.lastOrNull()
-        return if (detail.isNullOrBlank()) {
-            "$prefix. Please check your connection and try again."
-        } else {
-            "$prefix: $detail"
+        return when {
+            detail.isNullOrBlank() -> "$prefix. Please check your connection and try again."
+            detail.contains("login required", ignoreCase = true) ||
+                detail.contains("cookies", ignoreCase = true) ||
+                detail.contains("private", ignoreCase = true) ->
+                "$prefix: This post appears to be private or requires login."
+            else -> "$prefix: $detail"
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.tubesave.downloader.data
 
 import android.content.Context
+import android.net.Uri
 import com.tubesave.downloader.TubeSaveApp
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDL.UpdateChannel
@@ -10,7 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import java.util.UUID
 
 class YouTubeDownloadRepository(private val context: Context) {
 
@@ -19,16 +19,18 @@ class YouTubeDownloadRepository(private val context: Context) {
 
     suspend fun fetchVideoInfo(url: String): VideoMetadata = withContext(Dispatchers.IO) {
         ensureEngineReady()
+        val platform = detectPlatform(url)
         val request = YoutubeDLRequest(url).apply {
             addOption("--no-playlist")
         }
         val info = YoutubeDL.getInstance().getInfo(request)
         VideoMetadata(
             url = url,
-            title = info.title?.takeIf { it.isNotBlank() } ?: "YouTube Video",
-            uploader = info.uploader?.takeIf { it.isNotBlank() } ?: "Unknown channel",
+            title = info.title?.takeIf { it.isNotBlank() } ?: "${platform.displayName} Video",
+            uploader = info.uploader?.takeIf { it.isNotBlank() } ?: platform.displayName,
             durationSeconds = info.duration.toInt(),
-            thumbnailUrl = info.thumbnail
+            thumbnailUrl = info.thumbnail,
+            platform = platform
         )
     }
 
@@ -56,27 +58,30 @@ class YouTubeDownloadRepository(private val context: Context) {
 
                 when (preset) {
                     DownloadPreset.BEST_VIDEO -> {
-                        addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best")
+                        addOption(
+                            "-f",
+                            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+                        )
                         addOption("--merge-output-format", "mp4")
                     }
                     DownloadPreset.HD_1080P -> {
                         addOption(
                             "-f",
-                            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best"
+                            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
                         )
                         addOption("--merge-output-format", "mp4")
                     }
                     DownloadPreset.HD_720P -> {
                         addOption(
                             "-f",
-                            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best"
+                            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best"
                         )
                         addOption("--merge-output-format", "mp4")
                     }
                     DownloadPreset.SD_480P -> {
                         addOption(
                             "-f",
-                            "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/best"
+                            "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best"
                         )
                         addOption("--merge-output-format", "mp4")
                     }
@@ -111,7 +116,7 @@ class YouTubeDownloadRepository(private val context: Context) {
                     ?: saved.fileName.substringBeforeLast('.').replace('_', ' '),
                 fileName = saved.fileName,
                 presetLabel = preset.shortLabel,
-                sizeBytes = downloadedFile.length(),
+                sizeBytes = saved.sizeBytes,
                 contentUri = saved.uri,
                 mimeType = saved.mimeType,
                 savedLocation = saved.savedLocation
@@ -120,6 +125,25 @@ class YouTubeDownloadRepository(private val context: Context) {
             tempDir.deleteRecursively()
         }
     }
+
+    suspend fun saveSharedMedia(uri: Uri, mimeType: String?): DownloadedFile =
+        withContext(Dispatchers.IO) {
+            val saved = MediaStorageHelper.saveContentUriToDownloads(
+                context = context,
+                sourceUri = uri,
+                preferredMimeType = mimeType
+            )
+            DownloadedFile(
+                id = saved.uri.toString(),
+                title = saved.fileName.substringBeforeLast('.').replace('_', ' '),
+                fileName = saved.fileName,
+                presetLabel = if (saved.mimeType.startsWith("image/")) "Saved Photo" else "Saved Video",
+                sizeBytes = saved.sizeBytes,
+                contentUri = saved.uri,
+                mimeType = saved.mimeType,
+                savedLocation = saved.savedLocation
+            )
+        }
 
     suspend fun loadSavedDownloads(): List<DownloadedFile> = withContext(Dispatchers.IO) {
         MediaStorageHelper.loadSavedDownloads(context)

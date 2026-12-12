@@ -1,11 +1,15 @@
 package com.tubesave.downloader.ui
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,16 +41,23 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -55,19 +66,19 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,15 +103,23 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
+import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import com.tubesave.downloader.BuildConfig
 import com.tubesave.downloader.data.DownloadPreset
 import com.tubesave.downloader.data.DownloadedFile
+import com.tubesave.downloader.data.StatusMediaFilter
 import com.tubesave.downloader.data.VideoMetadata
-import com.tubesave.downloader.data.extractYouTubeUrl
+import com.tubesave.downloader.data.VideoPlatform
+import com.tubesave.downloader.data.WhatsAppApp
+import com.tubesave.downloader.data.WhatsAppStatusItem
+import com.tubesave.downloader.data.extractVideoUrl
 import com.tubesave.downloader.data.formatDuration
 import com.tubesave.downloader.data.formatFileSize
 import com.tubesave.downloader.ui.theme.TubeSaveTheme
@@ -111,6 +130,7 @@ import kotlin.math.roundToInt
 @Composable
 fun DownloaderScreen(
     uiState: DownloaderUiState,
+    onTabSelected: (AppTab) -> Unit,
     onUrlChange: (String) -> Unit,
     onPresetSelected: (DownloadPreset) -> Unit,
     onFetchInfo: () -> Unit,
@@ -124,7 +144,15 @@ fun DownloaderScreen(
     onSnackbarShown: () -> Unit,
     onOpenFile: (DownloadedFile) -> Unit,
     onShareFile: (DownloadedFile) -> Unit,
-    onDeleteFile: (DownloadedFile) -> Unit
+    onDeleteFile: (DownloadedFile) -> Unit,
+    onRefreshSaved: () -> Unit,
+    onSelectWhatsAppApp: (WhatsAppApp) -> Unit,
+    onSelectStatusFilter: (StatusMediaFilter) -> Unit,
+    onGrantWhatsAppAccess: () -> Unit,
+    onRefreshWhatsAppStatuses: () -> Unit,
+    onSaveWhatsAppStatus: (WhatsAppStatusItem) -> Unit,
+    onOpenStatus: (WhatsAppStatusItem) -> Unit,
+    onShareStatus: (WhatsAppStatusItem) -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboardManager = LocalClipboardManager.current
@@ -284,7 +312,7 @@ fun DownloaderScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "YouTube Video Downloader",
+                                text = "Multi-Platform Video Downloader",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -358,6 +386,38 @@ fun DownloaderScreen(
                 )
             )
         },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = uiState.selectedTab == AppTab.LINKS,
+                    onClick = { onTabSelected(AppTab.LINKS) },
+                    icon = { Icon(Icons.Rounded.Link, contentDescription = null) },
+                    label = { Text(AppTab.LINKS.label) }
+                )
+                NavigationBarItem(
+                    selected = uiState.selectedTab == AppTab.WHATSAPP_STATUS,
+                    onClick = { onTabSelected(AppTab.WHATSAPP_STATUS) },
+                    icon = { Icon(Icons.Rounded.PermMedia, contentDescription = null) },
+                    label = { Text(AppTab.WHATSAPP_STATUS.label) }
+                )
+                NavigationBarItem(
+                    selected = uiState.selectedTab == AppTab.SAVED,
+                    onClick = { onTabSelected(AppTab.SAVED) },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (uiState.recentDownloads.isNotEmpty()) {
+                                    Badge { Text("${uiState.recentDownloads.size}") }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Folder, contentDescription = null)
+                        }
+                    },
+                    label = { Text(AppTab.SAVED.label) }
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { innerPadding ->
         Column(
@@ -368,29 +428,6 @@ fun DownloaderScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            LinkInputCard(
-                urlInput = uiState.urlInput,
-                isBusy = uiState.isDownloading || uiState.isFetchingInfo,
-                isFetchingInfo = uiState.isFetchingInfo,
-                onUrlChange = onUrlChange,
-                onPasteClick = {
-                    val clipText = readClipboardText(context, clipboardManager.getText()?.text)
-                    if (clipText.isNotEmpty()) {
-                        onUrlChange(extractYouTubeUrl(clipText) ?: clipText)
-                    } else {
-                        coroutineScope.launch {
-                            snackbarHostState.showSnackbar(
-                                "Clipboard is empty. Copy inside Android or use Ctrl+V in the box."
-                            )
-                        }
-                    }
-                },
-                onPreviewClick = {
-                    focusManager.clearFocus()
-                    onFetchInfo()
-                }
-            )
-
             AnimatedVisibility(
                 visible = uiState.errorMessage != null,
                 enter = fadeIn() + expandVertically(),
@@ -401,71 +438,176 @@ fun DownloaderScreen(
                 }
             }
 
-            AnimatedVisibility(
-                visible = uiState.videoMetadata != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                uiState.videoMetadata?.let { metadata ->
-                    VideoPreviewCard(metadata = metadata)
-                }
-            }
-
-            FormatSelectorSection(
-                selectedPreset = uiState.selectedPreset,
-                enabled = !uiState.isDownloading,
-                onPresetSelected = onPresetSelected
-            )
-
-            if (uiState.isDownloading) {
-                DownloadProgressCard(
-                    progress = uiState.downloadProgress,
-                    etaSeconds = uiState.etaSeconds,
-                    statusMessage = uiState.statusMessage,
-                    onCancelClick = onCancelDownload
-                )
-            } else {
-                Button(
-                    onClick = {
-                        focusManager.clearFocus()
-                        onDownloadClick()
-                    },
-                    enabled = uiState.urlInput.isNotBlank() && !uiState.isFetchingInfo,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (uiState.selectedPreset.isAudioOnly) {
-                            "Download Audio (MP3)"
-                        } else {
-                            "Download Video (${uiState.selectedPreset.shortLabel})"
+            when (uiState.selectedTab) {
+                AppTab.LINKS -> {
+                    LinksDownloaderTab(
+                        uiState = uiState,
+                        onUrlChange = onUrlChange,
+                        onPasteClick = {
+                            val clipText = readClipboardText(context, clipboardManager.getText()?.text)
+                            if (clipText.isNotEmpty()) {
+                                onUrlChange(extractVideoUrl(clipText) ?: clipText)
+                            } else {
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "Clipboard is empty. Copy a video link first."
+                                    )
+                                }
+                            }
                         },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                        onPreviewClick = {
+                            focusManager.clearFocus()
+                            onFetchInfo()
+                        },
+                        onPresetSelected = onPresetSelected,
+                        onDownloadClick = {
+                            focusManager.clearFocus()
+                            onDownloadClick()
+                        },
+                        onCancelDownload = onCancelDownload
+                    )
+                }
+
+                AppTab.WHATSAPP_STATUS -> {
+                    WhatsAppStatusTab(
+                        uiState = uiState,
+                        onSelectApp = onSelectWhatsAppApp,
+                        onSelectFilter = onSelectStatusFilter,
+                        onGrantAccess = onGrantWhatsAppAccess,
+                        onRefresh = onRefreshWhatsAppStatuses,
+                        onSaveStatus = onSaveWhatsAppStatus,
+                        onOpenStatus = onOpenStatus,
+                        onShareStatus = onShareStatus
+                    )
+                }
+
+                AppTab.SAVED -> {
+                    SavedLibraryTab(
+                        downloads = uiState.recentDownloads,
+                        onRefresh = onRefreshSaved,
+                        onOpenFile = onOpenFile,
+                        onShareFile = onShareFile,
+                        onDeleteFile = { pendingDeleteFile = it }
                     )
                 }
             }
 
-            if (uiState.recentDownloads.isNotEmpty()) {
-                RecentDownloadsSection(
-                    downloads = uiState.recentDownloads,
-                    onOpenFile = onOpenFile,
-                    onShareFile = onShareFile,
-                    onDeleteFile = { pendingDeleteFile = it }
-                )
-            } else {
-                HintFooterCard()
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(16.dp))
+@Composable
+private fun LinksDownloaderTab(
+    uiState: DownloaderUiState,
+    onUrlChange: (String) -> Unit,
+    onPasteClick: () -> Unit,
+    onPreviewClick: () -> Unit,
+    onPresetSelected: (DownloadPreset) -> Unit,
+    onDownloadClick: () -> Unit,
+    onCancelDownload: () -> Unit
+) {
+    SupportedPlatformsStrip(detectedPlatform = uiState.detectedPlatform)
+
+    LinkInputCard(
+        urlInput = uiState.urlInput,
+        detectedPlatform = uiState.detectedPlatform,
+        isBusy = uiState.isDownloading || uiState.isFetchingInfo,
+        isFetchingInfo = uiState.isFetchingInfo,
+        onUrlChange = onUrlChange,
+        onPasteClick = onPasteClick,
+        onPreviewClick = onPreviewClick
+    )
+
+    AnimatedVisibility(
+        visible = uiState.videoMetadata != null,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        uiState.videoMetadata?.let { metadata ->
+            VideoPreviewCard(metadata = metadata)
+        }
+    }
+
+    FormatSelectorSection(
+        selectedPreset = uiState.selectedPreset,
+        enabled = !uiState.isDownloading,
+        onPresetSelected = onPresetSelected
+    )
+
+    if (uiState.isDownloading) {
+        DownloadProgressCard(
+            progress = uiState.downloadProgress,
+            etaSeconds = uiState.etaSeconds,
+            statusMessage = uiState.statusMessage,
+            onCancelClick = onCancelDownload
+        )
+    } else {
+        Button(
+            onClick = onDownloadClick,
+            enabled = uiState.urlInput.isNotBlank() && !uiState.isFetchingInfo,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (uiState.selectedPreset.isAudioOnly) {
+                    "Download Audio (MP3)"
+                } else {
+                    "Download Video (${uiState.selectedPreset.shortLabel})"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+
+    HintFooterCard()
+}
+
+@Composable
+private fun SupportedPlatformsStrip(detectedPlatform: VideoPlatform?) {
+    val badges = listOf(
+        VideoPlatform.YOUTUBE to "YouTube",
+        VideoPlatform.FACEBOOK to "Facebook",
+        VideoPlatform.INSTAGRAM to "Instagram",
+        VideoPlatform.TIKTOK to "TikTok",
+        VideoPlatform.TWITTER to "X / Twitter",
+        VideoPlatform.REDDIT to "Reddit"
+    )
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp)
+    ) {
+        items(badges) { (platform, label) ->
+            val isHighlighted = detectedPlatform == platform
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = if (isHighlighted) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                }
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isHighlighted) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
         }
     }
 }
@@ -473,6 +615,7 @@ fun DownloaderScreen(
 @Composable
 private fun LinkInputCard(
     urlInput: String,
+    detectedPlatform: VideoPlatform?,
     isBusy: Boolean,
     isFetchingInfo: Boolean,
     onUrlChange: (String) -> Unit,
@@ -490,11 +633,32 @@ private fun LinkInputCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "YouTube Link",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Video Link",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                if (detectedPlatform != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = detectedPlatform.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = urlInput,
@@ -503,7 +667,7 @@ private fun LinkInputCard(
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = {
                     Text(
-                        text = "https://youtube.com/watch?v=...",
+                        text = "Paste YouTube, Facebook, Instagram, TikTok link...",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -581,6 +745,433 @@ private fun LinkInputCard(
 }
 
 @Composable
+private fun WhatsAppStatusTab(
+    uiState: DownloaderUiState,
+    onSelectApp: (WhatsAppApp) -> Unit,
+    onSelectFilter: (StatusMediaFilter) -> Unit,
+    onGrantAccess: () -> Unit,
+    onRefresh: () -> Unit,
+    onSaveStatus: (WhatsAppStatusItem) -> Unit,
+    onOpenStatus: (WhatsAppStatusItem) -> Unit,
+    onShareStatus: (WhatsAppStatusItem) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        WhatsAppApp.entries.forEach { app ->
+            FilterChip(
+                selected = uiState.selectedWhatsAppApp == app,
+                onClick = { onSelectApp(app) },
+                label = { Text(app.label) }
+            )
+        }
+    }
+
+    if (!uiState.hasWhatsAppAccess) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "${uiState.selectedWhatsAppApp.label} Status Saver",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "One-time folder permission required",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Text(
+                    text = "1. Open ${uiState.selectedWhatsAppApp.label} and view the Status video or photo you want.\n" +
+                        "2. Tap the button below and press \"Use this folder\" to grant read access to .Statuses.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = "Folder path: ${uiState.selectedWhatsAppApp.relativeStatusPath}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Button(
+                    onClick = onGrantAccess,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Allow Status Folder Access", fontWeight = FontWeight.SemiBold)
+                }
+
+                Text(
+                    text = "Tip: You can also save any video sent in a WhatsApp chat by tapping Share -> TubeSave.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        return
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusMediaFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = uiState.statusFilter == filter,
+                    onClick = { onSelectFilter(filter) },
+                    label = { Text(filter.label) }
+                )
+            }
+        }
+
+        Row {
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh statuses")
+            }
+            IconButton(onClick = onGrantAccess) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = "Change status folder")
+            }
+        }
+    }
+
+    val filteredStatuses = remember(uiState.whatsappStatuses, uiState.statusFilter) {
+        when (uiState.statusFilter) {
+            StatusMediaFilter.ALL -> uiState.whatsappStatuses
+            StatusMediaFilter.VIDEOS -> uiState.whatsappStatuses.filter { it.isVideo }
+            StatusMediaFilter.IMAGES -> uiState.whatsappStatuses.filter { !it.isVideo }
+        }
+    }
+
+    if (uiState.isLoadingStatuses) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 36.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator()
+        }
+    } else if (filteredStatuses.isEmpty()) {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PermMedia,
+                    contentDescription = null,
+                    modifier = Modifier.size(36.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "No statuses found",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Watch a status in ${uiState.selectedWhatsAppApp.label} first, then tap Refresh — or tap the folder icon to re-select .Statuses.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            filteredStatuses.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    pair.forEach { item ->
+                        WhatsAppStatusCard(
+                            item = item,
+                            isSaving = uiState.savingStatusUri == item.uri,
+                            onSave = { onSaveStatus(item) },
+                            onOpen = { onOpenStatus(item) },
+                            onShare = { onShareStatus(item) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppStatusCard(
+    item: WhatsAppStatusItem,
+    isSaving: Boolean,
+    onSave: () -> Unit,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val imageModel = remember(item.uri, item.isVideo) {
+        ImageRequest.Builder(context)
+            .data(item.uri)
+            .apply {
+                if (item.isVideo) {
+                    decoderFactory { result, options, _ ->
+                        VideoFrameDecoder(result.source, options)
+                    }
+                    videoFrameMillis(500)
+                }
+            }
+            .crossfade(true)
+            .build()
+    }
+
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.85f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(onClick = onOpen)
+            ) {
+                AsyncImage(
+                    model = imageModel,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (item.isVideo) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Play video",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    color = Color.Black.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = if (item.isVideo) {
+                            "Video • ${formatFileSize(item.sizeBytes)}"
+                        } else {
+                            "Photo • ${formatFileSize(item.sizeBytes)}"
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (item.isSaved) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Saved",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    TextButton(
+                        onClick = onSave,
+                        enabled = !isSaving,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Save")
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share status",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedLibraryTab(
+    downloads: List<DownloadedFile>,
+    onRefresh: () -> Unit,
+    onOpenFile: (DownloadedFile) -> Unit,
+    onShareFile: (DownloadedFile) -> Unit,
+    onDeleteFile: (DownloadedFile) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text(
+                text = "Saved Downloads",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Stored in Downloads/TubeSave",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        IconButton(onClick = onRefresh) {
+            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh saved downloads")
+        }
+    }
+
+    if (downloads.isEmpty()) {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    modifier = Modifier.size(36.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "No saved files yet",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Videos downloaded from YouTube, Facebook, Instagram, TikTok, or saved from WhatsApp Status will appear here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    } else {
+        RecentDownloadsSection(
+            downloads = downloads,
+            onOpenFile = onOpenFile,
+            onShareFile = onShareFile,
+            onDeleteFile = onDeleteFile
+        )
+    }
+}
+
+@Composable
 private fun VideoPreviewCard(metadata: VideoMetadata) {
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -609,6 +1200,22 @@ private fun VideoPreviewCard(metadata: VideoMetadata) {
                             .size(48.dp)
                             .align(Alignment.Center),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = metadata.platform.displayName,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
 
@@ -847,13 +1454,6 @@ private fun RecentDownloadsSection(
     onDeleteFile: (DownloadedFile) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = "Saved Downloads",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-
         downloads.forEach { file ->
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -874,10 +1474,10 @@ private fun RecentDownloadsSection(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (file.mimeType.startsWith("audio/")) {
-                                Icons.Rounded.AudioFile
-                            } else {
-                                Icons.Rounded.VideoFile
+                            imageVector = when {
+                                file.mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
+                                file.mimeType.startsWith("image/") -> Icons.Rounded.Image
+                                else -> Icons.Rounded.VideoFile
                             },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer
@@ -958,7 +1558,7 @@ private fun HintFooterCard() {
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "You can also tap Share inside the YouTube app and select TubeSave to fill the link automatically. Downloads are saved in Downloads/TubeSave.",
+                text = "Tap Share -> TubeSave inside YouTube, Facebook, Instagram, TikTok, or WhatsApp chats to download links or save shared videos directly to Downloads/TubeSave.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -985,15 +1585,18 @@ fun DownloaderScreenIdlePreview() {
     TubeSaveTheme {
         DownloaderScreen(
             uiState = DownloaderUiState(
-                urlInput = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                urlInput = "https://www.instagram.com/reel/example/",
+                detectedPlatform = VideoPlatform.INSTAGRAM,
                 videoMetadata = VideoMetadata(
-                    url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                    title = "Sample YouTube Video — 4K Nature Documentary",
-                    uploader = "Nature Channel",
-                    durationSeconds = 213,
-                    thumbnailUrl = null
+                    url = "https://www.instagram.com/reel/example/",
+                    title = "Sample Reel — Sunset Timelapse",
+                    uploader = "Travel Creator",
+                    durationSeconds = 42,
+                    thumbnailUrl = null,
+                    platform = VideoPlatform.INSTAGRAM
                 )
             ),
+            onTabSelected = {},
             onUrlChange = {},
             onPresetSelected = {},
             onFetchInfo = {},
@@ -1007,7 +1610,15 @@ fun DownloaderScreenIdlePreview() {
             onSnackbarShown = {},
             onOpenFile = {},
             onShareFile = {},
-            onDeleteFile = {}
+            onDeleteFile = {},
+            onRefreshSaved = {},
+            onSelectWhatsAppApp = {},
+            onSelectStatusFilter = {},
+            onGrantWhatsAppAccess = {},
+            onRefreshWhatsAppStatuses = {},
+            onSaveWhatsAppStatus = {},
+            onOpenStatus = {},
+            onShareStatus = {}
         )
     }
 }

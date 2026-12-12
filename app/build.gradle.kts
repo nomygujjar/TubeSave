@@ -22,8 +22,8 @@ android {
         applicationId = "com.tubesave.downloader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
     }
 
     signingConfigs {
@@ -89,6 +89,8 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
+    implementation(libs.coil.video)
+    implementation(libs.androidx.documentfile)
     implementation(libs.youtubedl.library)
     implementation(libs.youtubedl.ffmpeg)
 

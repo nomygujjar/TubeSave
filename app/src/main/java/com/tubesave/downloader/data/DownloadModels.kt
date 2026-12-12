@@ -3,6 +3,17 @@ package com.tubesave.downloader.data
 import android.net.Uri
 import java.util.Locale
 
+enum class VideoPlatform(val displayName: String) {
+    YOUTUBE("YouTube"),
+    FACEBOOK("Facebook"),
+    INSTAGRAM("Instagram"),
+    TIKTOK("TikTok"),
+    TWITTER("X / Twitter"),
+    REDDIT("Reddit"),
+    VIMEO("Vimeo"),
+    OTHER("Web Video")
+}
+
 enum class DownloadPreset(
     val label: String,
     val shortLabel: String,
@@ -20,7 +31,8 @@ data class VideoMetadata(
     val title: String,
     val uploader: String,
     val durationSeconds: Int,
-    val thumbnailUrl: String?
+    val thumbnailUrl: String?,
+    val platform: VideoPlatform = detectPlatform(url)
 )
 
 data class DownloadedFile(
@@ -34,16 +46,68 @@ data class DownloadedFile(
     val savedLocation: String
 )
 
-private val YOUTUBE_URL_REGEX = Regex(
-    pattern = """https?://(?:(?:www|m|music)\.)?(?:youtube\.com/(?:watch\?[^\s]+|shorts/[^\s]+|live/[^\s]+|embed/[^\s]+)|youtu\.be/[^\s]+)""",
+enum class WhatsAppApp(
+    val label: String,
+    val relativeStatusPath: String,
+    val legacyStatusPath: String
+) {
+    WHATSAPP(
+        label = "WhatsApp",
+        relativeStatusPath = "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
+        legacyStatusPath = "WhatsApp/Media/.Statuses"
+    ),
+    WHATSAPP_BUSINESS(
+        label = "WhatsApp Business",
+        relativeStatusPath = "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses",
+        legacyStatusPath = "WhatsApp Business/Media/.Statuses"
+    )
+}
+
+enum class StatusMediaFilter(val label: String) {
+    ALL("All"),
+    VIDEOS("Videos"),
+    IMAGES("Photos")
+}
+
+data class WhatsAppStatusItem(
+    val uri: Uri,
+    val name: String,
+    val mimeType: String,
+    val isVideo: Boolean,
+    val sizeBytes: Long,
+    val lastModified: Long,
+    val isSaved: Boolean = false
+)
+
+private val GENERIC_HTTP_URL_REGEX = Regex(
+    pattern = """https?://[^\s<>"']+""",
     option = RegexOption.IGNORE_CASE
 )
 
-fun extractYouTubeUrl(rawInput: String): String? {
+fun extractVideoUrl(rawInput: String): String? {
     val trimmed = rawInput.trim()
     if (trimmed.isEmpty()) return null
-    val match = YOUTUBE_URL_REGEX.find(trimmed) ?: return null
-    return match.value.trimEnd('.', ',', ')', ']', '"', '\'')
+    val match = GENERIC_HTTP_URL_REGEX.find(trimmed) ?: return null
+    val cleaned = match.value.trimEnd('.', ',', ')', ']', '}', '"', '\'', '!', '?')
+    val host = runCatching { Uri.parse(cleaned).host }.getOrNull()
+    return if (!host.isNullOrBlank() && host.contains('.')) cleaned else null
+}
+
+fun detectPlatform(url: String): VideoPlatform {
+    val host = runCatching { Uri.parse(url).host.orEmpty().lowercase(Locale.US) }
+        .getOrDefault("")
+    return when {
+        host.contains("youtube.com") || host.contains("youtu.be") -> VideoPlatform.YOUTUBE
+        host.contains("facebook.com") || host.contains("fb.watch") || host.contains("fb.com") ->
+            VideoPlatform.FACEBOOK
+        host.contains("instagram.com") || host.contains("instagr.am") -> VideoPlatform.INSTAGRAM
+        host.contains("tiktok.com") -> VideoPlatform.TIKTOK
+        host.contains("twitter.com") || host.contains("x.com") || host.contains("t.co") ->
+            VideoPlatform.TWITTER
+        host.contains("reddit.com") || host.contains("redd.it") -> VideoPlatform.REDDIT
+        host.contains("vimeo.com") -> VideoPlatform.VIMEO
+        else -> VideoPlatform.OTHER
+    }
 }
 
 fun formatDuration(totalSeconds: Int): String {

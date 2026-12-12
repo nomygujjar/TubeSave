@@ -8,15 +8,18 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 data class SavedMediaResult(
     val uri: Uri,
     val fileName: String,
     val mimeType: String,
+    val sizeBytes: Long,
     val savedLocation: String
 )
 
@@ -25,13 +28,46 @@ object MediaStorageHelper {
     private const val SUBFOLDER = "TubeSave"
 
     fun saveToDownloads(context: Context, sourceFile: File): SavedMediaResult {
-        val cleanName = sourceFile.name.ifBlank { "youtube_download_${System.currentTimeMillis()}.mp4" }
+        val cleanName = sourceFile.name.ifBlank { "tubesave_${System.currentTimeMillis()}.mp4" }
         val mimeType = resolveMimeType(cleanName)
+        return sourceFile.inputStream().use { input ->
+            saveStreamToDownloads(context, input, cleanName, mimeType)
+        }
+    }
 
+    fun saveContentUriToDownloads(
+        context: Context,
+        sourceUri: Uri,
+        preferredFileName: String? = null,
+        preferredMimeType: String? = null
+    ): SavedMediaResult {
+        val resolver = context.contentResolver
+        val queriedName = queryDisplayName(context, sourceUri)
+        val rawName = preferredFileName?.takeIf { it.isNotBlank() }
+            ?: queriedName?.takeIf { it.isNotBlank() }
+            ?: "tubesave_media_${System.currentTimeMillis()}"
+        val mimeType = preferredMimeType?.takeIf { it.isNotBlank() && it != "*/*" }
+            ?: resolver.getType(sourceUri)?.takeIf { it.isNotBlank() && it != "*/*" }
+            ?: resolveMimeType(rawName)
+        val finalName = ensureExtension(sanitizeFileName(rawName), mimeType)
+
+        val input = resolver.openInputStream(sourceUri)
+            ?: throw IOException("Unable to read selected media file.")
+        return input.use { stream ->
+            saveStreamToDownloads(context, stream, finalName, mimeType)
+        }
+    }
+
+    private fun saveStreamToDownloads(
+        context: Context,
+        inputStream: InputStream,
+        fileName: String,
+        mimeType: String
+    ): SavedMediaResult {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveWithMediaStore(context, sourceFile, cleanName, mimeType)
+            saveWithMediaStore(context, inputStream, fileName, mimeType)
         } else {
-            saveLegacyExternalStorage(context, sourceFile, cleanName, mimeType)
+            saveLegacyExternalStorage(context, inputStream, fileName, mimeType)
         }
     }
 
@@ -55,7 +91,6 @@ object MediaStorageHelper {
             }
         }
 
-        // Treat as deleted if the file was already removed externally.
         val stillExists = runCatching {
             resolver.openFileDescriptor(file.contentUri, "r")?.use { true } ?: false
         }.getOrDefault(false)
@@ -158,7 +193,7 @@ object MediaStorageHelper {
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun saveWithMediaStore(
         context: Context,
-        sourceFile: File,
+        inputStream: InputStream,
         fileName: String,
         mimeType: String
     ): SavedMediaResult {
@@ -174,11 +209,10 @@ object MediaStorageHelper {
         val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("Could not create destination entry in Downloads.")
 
+        var writtenBytes = 0L
         try {
             resolver.openOutputStream(itemUri)?.use { output ->
-                sourceFile.inputStream().use { input ->
-                    input.copyTo(output)
-                }
+                writtenBytes = inputStream.copyTo(output)
             } ?: throw IOException("Could not open output stream for destination file.")
 
             val completedValues = ContentValues().apply {
@@ -190,18 +224,21 @@ object MediaStorageHelper {
             throw error
         }
 
+        val finalDisplayName = queryDisplayName(context, itemUri) ?: fileName
+
         return SavedMediaResult(
             uri = itemUri,
-            fileName = fileName,
+            fileName = finalDisplayName,
             mimeType = mimeType,
-            savedLocation = "$relativePath/$fileName"
+            sizeBytes = writtenBytes,
+            savedLocation = "$relativePath/$finalDisplayName"
         )
     }
 
     @Suppress("DEPRECATION")
     private fun saveLegacyExternalStorage(
         context: Context,
-        sourceFile: File,
+        inputStream: InputStream,
         fileName: String,
         mimeType: String
     ): SavedMediaResult {
@@ -213,7 +250,9 @@ object MediaStorageHelper {
         }
 
         val targetFile = resolveUniqueFile(targetDir, fileName)
-        sourceFile.copyTo(targetFile, overwrite = true)
+        val writtenBytes = targetFile.outputStream().use { output ->
+            inputStream.copyTo(output)
+        }
 
         MediaScannerConnection.scanFile(
             context,
@@ -232,8 +271,49 @@ object MediaStorageHelper {
             uri = uri,
             fileName = targetFile.name,
             mimeType = mimeType,
+            sizeBytes = writtenBytes,
             savedLocation = "Downloads/$SUBFOLDER/${targetFile.name}"
         )
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun sanitizeFileName(name: String): String {
+        return name.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifBlank {
+            "tubesave_${System.currentTimeMillis()}"
+        }
+    }
+
+    private fun ensureExtension(name: String, mimeType: String): String {
+        if (name.contains('.') && name.substringAfterLast('.').length in 2..5) {
+            return name
+        }
+        val ext = when (mimeType.lowercase()) {
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/x-matroska" -> "mkv"
+            "video/3gpp" -> "3gp"
+            "audio/mpeg" -> "mp3"
+            "audio/mp4" -> "m4a"
+            "image/jpeg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "mp4"
+        }
+        return "$name.$ext"
     }
 
     private fun resolveUniqueFile(dir: File, fileName: String): File {
@@ -254,20 +334,28 @@ object MediaStorageHelper {
     private fun labelFromMimeOrExt(fileName: String, mimeType: String): String {
         val ext = fileName.substringAfterLast('.', "").uppercase()
         return when {
+            fileName.startsWith("WA_Status_", ignoreCase = true) ->
+                if (mimeType.startsWith("image/")) "WA Photo" else "WA Status"
             mimeType.startsWith("audio/") -> if (ext.isNotEmpty()) "$ext Audio" else "Audio"
+            mimeType.startsWith("image/") -> if (ext.isNotEmpty()) "$ext Photo" else "Photo"
             ext.isNotEmpty() -> ext
             else -> "Video"
         }
     }
 
-    private fun resolveMimeType(fileName: String): String {
+    fun resolveMimeType(fileName: String): String {
         return when (fileName.substringAfterLast('.', "").lowercase()) {
             "mp4" -> "video/mp4"
             "mkv" -> "video/x-matroska"
             "webm" -> "video/webm"
+            "3gp" -> "video/3gpp"
             "mp3" -> "audio/mpeg"
             "m4a" -> "audio/mp4"
             "opus" -> "audio/opus"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
             else -> "application/octet-stream"
         }
     }
