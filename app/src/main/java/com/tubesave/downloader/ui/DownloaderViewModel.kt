@@ -532,6 +532,7 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
         val trimmed = rawLine.trim()
         if (trimmed.isEmpty()) return fallback
         return when {
+            trimmed.contains("YouTube returned 403", ignoreCase = true) -> trimmed
             trimmed.contains("Saving to Downloads", ignoreCase = true) -> trimmed
             trimmed.contains("[Merger]", ignoreCase = true) -> "Merging video and audio..."
             trimmed.contains("[ExtractAudio]", ignoreCase = true) -> "Converting audio to MP3..."
