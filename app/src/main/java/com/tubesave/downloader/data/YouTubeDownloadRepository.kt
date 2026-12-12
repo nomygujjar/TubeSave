@@ -2,6 +2,7 @@ package com.tubesave.downloader.data
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import com.tubesave.downloader.TubeSaveApp
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDL.UpdateChannel
@@ -17,16 +18,18 @@ class YouTubeDownloadRepository(private val context: Context) {
     private val app: TubeSaveApp
         get() = context.applicationContext as TubeSaveApp
 
+    @Volatile
+    private var autoUpdatedExtractorThisSession: Boolean = false
+
     private val ytdlpCacheDir: File
         get() = File(context.cacheDir, "ytdlp_cache").apply { mkdirs() }
 
-    private fun applyCommonJsAndCacheOptions(request: YoutubeDLRequest) {
+    private fun applyCommonOptions(request: YoutubeDLRequest, isYouTube: Boolean) {
         request.addOption("--cache-dir", ytdlpCacheDir.absolutePath)
-        val qjsBinary = File(context.applicationInfo.nativeLibraryDir, "libqjs.so")
-        if (qjsBinary.exists()) {
-            request.addOption("--js-runtimes", "quickjs:${qjsBinary.absolutePath}")
-        }
         request.addOption("--remote-components", "ejs:github")
+        if (isYouTube) {
+            request.addOption("--force-ipv4")
+        }
     }
 
     suspend fun getYtDlpVersion(): String? = withContext(Dispatchers.IO) {
@@ -39,10 +42,11 @@ class YouTubeDownloadRepository(private val context: Context) {
     suspend fun fetchVideoInfo(url: String): VideoMetadata = withContext(Dispatchers.IO) {
         ensureEngineReady()
         val platform = detectPlatform(url)
+        val isYouTube = platform == VideoPlatform.YOUTUBE
         val info = runWithYouTubeFallback(platform) { extraArgs ->
             val request = YoutubeDLRequest(url).apply {
                 addOption("--no-playlist")
-                applyCommonJsAndCacheOptions(this)
+                applyCommonOptions(this, isYouTube)
                 extraArgs.forEach { (k, v) ->
                     if (v != null) addOption(k, v) else addOption(k)
                 }
@@ -68,14 +72,22 @@ class YouTubeDownloadRepository(private val context: Context) {
     ): DownloadedFile = withContext(Dispatchers.IO) {
         ensureEngineReady()
         val platform = detectPlatform(url)
+        val isYouTube = platform == VideoPlatform.YOUTUBE
 
         val tempDir = File(context.cacheDir, "yt_temp/$processId").apply {
             if (exists()) deleteRecursively()
             mkdirs()
         }
 
+        val diagnosticLogs = mutableListOf<String>()
+        val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
+        val qjsExists = File(context.applicationInfo.nativeLibraryDir, "libqjs.so").exists()
+        val initialVersion = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
+        diagnosticLogs += "Device: ${Build.MODEL} (API ${Build.VERSION.SDK_INT}, ABI=$abi, qjs=$qjsExists)"
+        diagnosticLogs += "yt-dlp version: ${initialVersion ?: "unknown"}"
+
         try {
-            val strategies = if (platform == VideoPlatform.YOUTUBE) {
+            val strategies = if (isYouTube) {
                 YOUTUBE_DOWNLOAD_STRATEGIES
             } else {
                 listOf(DownloadStrategy("Default", emptyList(), usePresetFormat = true))
@@ -89,35 +101,66 @@ class YouTubeDownloadRepository(private val context: Context) {
                     tempDir.listFiles()?.forEach { it.deleteRecursively() }
                     if (index == 1) {
                         clearYouTubePlayerCache()
+                        if (isYouTube && !autoUpdatedExtractorThisSession) {
+                            autoUpdatedExtractorThisSession = true
+                            onProgress(-1f, -1L, "Updating yt-dlp engine before retrying...")
+                            val updateResult = runCatching { updateExtractor() }
+                            val updatedVer = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
+                            diagnosticLogs += "Auto-update yt-dlp: ${updateResult.getOrNull() ?: updateResult.exceptionOrNull()?.message} (now=$updatedVer)"
+                        }
                     }
                     onProgress(-1f, -1L, "Retrying with ${strategy.label}...")
                 }
 
+                diagnosticLogs += "--- Attempt ${index + 1}: ${strategy.label} ---"
                 val request = buildDownloadRequest(
                     url = url,
                     preset = preset,
                     tempDir = tempDir,
+                    isYouTube = isYouTube,
                     extraArgs = strategy.extraArgs,
                     usePresetFormat = strategy.usePresetFormat,
                     overrideFormat = strategy.overrideFormat
                 )
                 try {
                     YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                        if (!line.isNullOrBlank() &&
+                            (line.contains("WARNING", ignoreCase = true) ||
+                                line.contains("ERROR", ignoreCase = true) ||
+                                line.contains("[youtube]", ignoreCase = true))
+                        ) {
+                            if (diagnosticLogs.size < 60) {
+                                diagnosticLogs += line.trim()
+                            }
+                        }
                         onProgress(progress, etaInSeconds, line.orEmpty())
                     }
                     succeeded = true
                     break
                 } catch (error: Exception) {
                     lastError = error
+                    error.message?.lineSequence()
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotBlank() }
+                        ?.take(6)
+                        ?.forEach { diagnosticLogs += it }
                     val isRetryable = isYouTube403OrClientError(error)
                     if (!isRetryable || index == strategies.lastIndex) {
-                        throw error
+                        throw DetailedDownloadException(
+                            summary = extractPrimaryErrorLine(error),
+                            details = diagnosticLogs.joinToString("\n"),
+                            cause = error
+                        )
                     }
                 }
             }
 
             if (!succeeded && lastError != null) {
-                throw lastError
+                throw DetailedDownloadException(
+                    summary = extractPrimaryErrorLine(lastError),
+                    details = diagnosticLogs.joinToString("\n"),
+                    cause = lastError
+                )
             }
 
             val downloadedFile = tempDir.listFiles()
@@ -149,6 +192,18 @@ class YouTubeDownloadRepository(private val context: Context) {
         }
     }
 
+    private fun extractPrimaryErrorLine(error: Throwable): String {
+        val lines = error.message
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.toList()
+            .orEmpty()
+        return lines.firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+            ?: lines.lastOrNull()
+            ?: "Download failed"
+    }
+
     private fun clearYouTubePlayerCache() {
         runCatching {
             val cache = ytdlpCacheDir
@@ -162,6 +217,7 @@ class YouTubeDownloadRepository(private val context: Context) {
         url: String,
         preset: DownloadPreset,
         tempDir: File,
+        isYouTube: Boolean,
         extraArgs: List<Pair<String, String?>>,
         usePresetFormat: Boolean,
         overrideFormat: String? = null
@@ -174,7 +230,7 @@ class YouTubeDownloadRepository(private val context: Context) {
             addOption("--retries", "3")
             addOption("--fragment-retries", "3")
             addOption("--extractor-retries", "3")
-            applyCommonJsAndCacheOptions(this)
+            applyCommonOptions(this, isYouTube)
             addOption("-o", outputTemplate)
 
             if (preset == DownloadPreset.AUDIO_MP3) {
@@ -291,6 +347,7 @@ class YouTubeDownloadRepository(private val context: Context) {
 
     suspend fun updateExtractor(): UpdateStatus? = withContext(Dispatchers.IO) {
         ensureEngineReady()
+        autoUpdatedExtractorThisSession = true
         runCatching {
             YoutubeDL.getInstance().updateYoutubeDL(context, UpdateChannel.NIGHTLY)
         }.getOrElse {
@@ -315,44 +372,54 @@ class YouTubeDownloadRepository(private val context: Context) {
     companion object {
         private val YOUTUBE_DOWNLOAD_STRATEGIES = listOf(
             DownloadStrategy(
-                label = "Default + QuickJS",
+                label = "Default (IPv4 + QuickJS)",
                 extraArgs = emptyList(),
                 usePresetFormat = true
             ),
             DownloadStrategy(
                 label = "TV client",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=tv",
-                    "--force-ipv4" to null
+                    "--extractor-args" to "youtube:player_client=tv"
                 ),
                 usePresetFormat = true
             ),
             DownloadStrategy(
                 label = "Web Embedded client",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=web_embedded",
-                    "--force-ipv4" to null
+                    "--extractor-args" to "youtube:player_client=web_embedded"
                 ),
                 usePresetFormat = true
             ),
             DownloadStrategy(
-                label = "Web HLS fallback",
+                label = "Web HLS stream",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=web",
-                    "--force-ipv4" to null
+                    "--extractor-args" to "youtube:player_client=web"
                 ),
                 usePresetFormat = false,
                 overrideFormat = "best[protocol^=m3u8]/best[ext=mp4]/best"
             ),
             DownloadStrategy(
-                label = "iOS / Android fallback",
+                label = "Android VR client",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=ios,android",
-                    "--force-ipv4" to null
+                    "--extractor-args" to "youtube:player_client=android_vr"
                 ),
                 usePresetFormat = false,
                 overrideFormat = "best[ext=mp4]/best"
+            ),
+            DownloadStrategy(
+                label = "Progressive MP4 fallback",
+                extraArgs = listOf(
+                    "--extractor-args" to "youtube:player_client=default,-web_safari"
+                ),
+                usePresetFormat = false,
+                overrideFormat = "18/best[ext=mp4]/best"
             )
         )
     }
 }
+
+class DetailedDownloadException(
+    val summary: String,
+    val details: String,
+    cause: Throwable? = null
+) : IOException(summary, cause)

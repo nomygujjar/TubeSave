@@ -100,6 +100,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -161,6 +162,45 @@ fun DownloaderScreen(
     val focusManager = LocalFocusManager.current
     var pendingDeleteFile by remember { mutableStateOf<DownloadedFile?>(null) }
     var showUpdateMenu by remember { mutableStateOf(false) }
+    var showErrorDetailsDialog by remember { mutableStateOf(false) }
+
+    if (showErrorDetailsDialog && !uiState.errorDetails.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showErrorDetailsDialog = false },
+            title = { Text("Diagnostic Log") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = uiState.errorDetails,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(uiState.errorDetails))
+                        showErrorDetailsDialog = false
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Diagnostic log copied to clipboard.")
+                        }
+                    }
+                ) {
+                    Text("Copy Log")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showErrorDetailsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
 
     uiState.availableAppUpdate?.let { update ->
         AlertDialog(
@@ -445,7 +485,12 @@ fun DownloaderScreen(
                 exit = fadeOut() + shrinkVertically()
             ) {
                 uiState.errorMessage?.let { error ->
-                    ErrorBannerCard(message = error, onDismiss = onDismissError)
+                    ErrorBannerCard(
+                        message = error,
+                        hasDetails = !uiState.errorDetails.isNullOrBlank(),
+                        onShowDetails = { showErrorDetailsDialog = true },
+                        onDismiss = onDismissError
+                    )
                 }
             }
 
@@ -1420,6 +1465,8 @@ private fun DownloadProgressCard(
 @Composable
 private fun ErrorBannerCard(
     message: String,
+    hasDetails: Boolean,
+    onShowDetails: () -> Unit,
     onDismiss: () -> Unit
 ) {
     Card(
@@ -1428,30 +1475,49 @@ private fun ErrorBannerCard(
             containerColor = MaterialTheme.colorScheme.errorContainer
         )
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onDismiss) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Dismiss error",
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onErrorContainer
                 )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss error",
+                        tint = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+            if (hasDetails) {
+                TextButton(
+                    onClick = onShowDetails,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                ) {
+                    Text(
+                        text = "View / Copy Diagnostic Log",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

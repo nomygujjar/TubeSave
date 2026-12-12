@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.tubesave.downloader.BuildConfig
 import com.tubesave.downloader.data.AppUpdateInfo
 import com.tubesave.downloader.data.AppUpdater
+import com.tubesave.downloader.data.DetailedDownloadException
 import com.tubesave.downloader.data.DownloadPreset
 import com.tubesave.downloader.data.DownloadedFile
 import com.tubesave.downloader.data.StatusMediaFilter
@@ -47,6 +48,7 @@ data class DownloaderUiState(
     val etaSeconds: Long = -1L,
     val statusMessage: String = "",
     val errorMessage: String? = null,
+    val errorDetails: String? = null,
     val snackbarMessage: String? = null,
     val isUpdatingExtractor: Boolean = false,
     val ytDlpVersion: String? = null,
@@ -286,15 +288,18 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                         )
                     }
                 } else {
+                    val details = (error as? DetailedDownloadException)?.details
                     _uiState.update {
                         it.copy(
                             isDownloading = false,
                             downloadProgress = -1f,
                             etaSeconds = -1L,
                             statusMessage = "",
-                            errorMessage = friendlyErrorMessage("Download failed", error)
+                            errorMessage = friendlyErrorMessage("Download failed", error),
+                            errorDetails = details
                         )
                     }
+                    loadYtDlpVersion()
                 }
             } finally {
                 if (activeProcessId == processId) {
@@ -535,7 +540,7 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun clearError() {
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null, errorDetails = null) }
     }
 
     fun clearSnackbar() {
@@ -547,6 +552,7 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
         if (trimmed.isEmpty()) return fallback
         return when {
             trimmed.startsWith("Retrying with", ignoreCase = true) -> trimmed
+            trimmed.startsWith("Updating yt-dlp", ignoreCase = true) -> trimmed
             trimmed.contains("Saving to Downloads", ignoreCase = true) -> trimmed
             trimmed.contains("[Merger]", ignoreCase = true) -> "Merging video and audio..."
             trimmed.contains("[ExtractAudio]", ignoreCase = true) -> "Converting audio to MP3..."
