@@ -365,7 +365,18 @@ fun DownloaderScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Update yt-dlp Engine") },
+                                    text = {
+                                        Column {
+                                            Text("Update yt-dlp Engine")
+                                            uiState.ytDlpVersion?.let { ver ->
+                                                Text(
+                                                    text = "Installed: $ver",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Rounded.Download,

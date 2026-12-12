@@ -29,6 +29,13 @@ class YouTubeDownloadRepository(private val context: Context) {
         request.addOption("--remote-components", "ejs:github")
     }
 
+    suspend fun getYtDlpVersion(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureEngineReady()
+            YoutubeDL.getInstance().version(context)
+        }.getOrNull()
+    }
+
     suspend fun fetchVideoInfo(url: String): VideoMetadata = withContext(Dispatchers.IO) {
         ensureEngineReady()
         val platform = detectPlatform(url)
@@ -80,6 +87,9 @@ class YouTubeDownloadRepository(private val context: Context) {
             for ((index, strategy) in strategies.withIndex()) {
                 if (index > 0) {
                     tempDir.listFiles()?.forEach { it.deleteRecursively() }
+                    if (index == 1) {
+                        clearYouTubePlayerCache()
+                    }
                     onProgress(-1f, -1L, "Retrying with ${strategy.label}...")
                 }
 
@@ -88,7 +98,8 @@ class YouTubeDownloadRepository(private val context: Context) {
                     preset = preset,
                     tempDir = tempDir,
                     extraArgs = strategy.extraArgs,
-                    usePresetFormat = strategy.usePresetFormat
+                    usePresetFormat = strategy.usePresetFormat,
+                    overrideFormat = strategy.overrideFormat
                 )
                 try {
                     YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
@@ -138,18 +149,31 @@ class YouTubeDownloadRepository(private val context: Context) {
         }
     }
 
+    private fun clearYouTubePlayerCache() {
+        runCatching {
+            val cache = ytdlpCacheDir
+            cache.listFiles()
+                ?.filter { it.name.contains("youtube", ignoreCase = true) }
+                ?.forEach { it.deleteRecursively() }
+        }
+    }
+
     private fun buildDownloadRequest(
         url: String,
         preset: DownloadPreset,
         tempDir: File,
         extraArgs: List<Pair<String, String?>>,
-        usePresetFormat: Boolean
+        usePresetFormat: Boolean,
+        overrideFormat: String? = null
     ): YoutubeDLRequest {
         val outputTemplate = File(tempDir, "%(title).80s.%(ext)s").absolutePath
         return YoutubeDLRequest(url).apply {
             addOption("--no-mtime")
             addOption("--no-playlist")
             addOption("--restrict-filenames")
+            addOption("--retries", "3")
+            addOption("--fragment-retries", "3")
+            addOption("--extractor-retries", "3")
             applyCommonJsAndCacheOptions(this)
             addOption("-o", outputTemplate)
 
@@ -157,6 +181,9 @@ class YouTubeDownloadRepository(private val context: Context) {
                 addOption("-x")
                 addOption("--audio-format", "mp3")
                 addOption("--audio-quality", "0")
+            } else if (!overrideFormat.isNullOrBlank()) {
+                addOption("-f", overrideFormat)
+                addOption("--merge-output-format", "mp4")
             } else if (usePresetFormat) {
                 when (preset) {
                     DownloadPreset.BEST_VIDEO -> {
@@ -225,6 +252,7 @@ class YouTubeDownloadRepository(private val context: Context) {
             msg.contains("Forbidden", ignoreCase = true) ||
             msg.contains("Requested format is not available", ignoreCase = true) ||
             msg.contains("Signature extraction failed", ignoreCase = true) ||
+            msg.contains("unable to download video data", ignoreCase = true) ||
             msg.contains("challenge", ignoreCase = true)
     }
 
@@ -280,7 +308,8 @@ class YouTubeDownloadRepository(private val context: Context) {
     private data class DownloadStrategy(
         val label: String,
         val extraArgs: List<Pair<String, String?>>,
-        val usePresetFormat: Boolean
+        val usePresetFormat: Boolean,
+        val overrideFormat: String? = null
     )
 
     companion object {
@@ -291,20 +320,38 @@ class YouTubeDownloadRepository(private val context: Context) {
                 usePresetFormat = true
             ),
             DownloadStrategy(
-                label = "Android VR / TV fallback",
+                label = "TV client",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=android_vr,tv_simply,tv,web_embedded",
+                    "--extractor-args" to "youtube:player_client=tv",
                     "--force-ipv4" to null
                 ),
                 usePresetFormat = true
             ),
             DownloadStrategy(
-                label = "Universal format fallback",
+                label = "Web Embedded client",
                 extraArgs = listOf(
-                    "--extractor-args" to "youtube:player_client=android_vr,web,mweb",
+                    "--extractor-args" to "youtube:player_client=web_embedded",
                     "--force-ipv4" to null
                 ),
-                usePresetFormat = false
+                usePresetFormat = true
+            ),
+            DownloadStrategy(
+                label = "Web HLS fallback",
+                extraArgs = listOf(
+                    "--extractor-args" to "youtube:player_client=web",
+                    "--force-ipv4" to null
+                ),
+                usePresetFormat = false,
+                overrideFormat = "best[protocol^=m3u8]/best[ext=mp4]/best"
+            ),
+            DownloadStrategy(
+                label = "iOS / Android fallback",
+                extraArgs = listOf(
+                    "--extractor-args" to "youtube:player_client=ios,android",
+                    "--force-ipv4" to null
+                ),
+                usePresetFormat = false,
+                overrideFormat = "best[ext=mp4]/best"
             )
         )
     }

@@ -49,6 +49,7 @@ data class DownloaderUiState(
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
     val isUpdatingExtractor: Boolean = false,
+    val ytDlpVersion: String? = null,
     val isCheckingAppUpdate: Boolean = false,
     val availableAppUpdate: AppUpdateInfo? = null,
     val isDownloadingAppUpdate: Boolean = false,
@@ -81,6 +82,14 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
     init {
         refreshSavedDownloads()
         refreshWhatsAppStatuses()
+        loadYtDlpVersion()
+    }
+
+    private fun loadYtDlpVersion() {
+        viewModelScope.launch {
+            val version = repository.getYtDlpVersion()
+            _uiState.update { it.copy(ytDlpVersion = version) }
+        }
     }
 
     fun selectTab(tab: AppTab) {
@@ -427,8 +436,13 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                     UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp is already up to date."
                     null -> "Update check completed."
                 }
+                val newVersion = repository.getYtDlpVersion()
                 _uiState.update {
-                    it.copy(isUpdatingExtractor = false, snackbarMessage = message)
+                    it.copy(
+                        isUpdatingExtractor = false,
+                        ytDlpVersion = newVersion ?: it.ytDlpVersion,
+                        snackbarMessage = message
+                    )
                 }
             }.onFailure { error ->
                 _uiState.update {
