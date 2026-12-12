@@ -1532,84 +1532,147 @@ private fun RecentDownloadsSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         downloads.forEach { file ->
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            SavedDownloadCard(
+                file = file,
+                onOpenFile = { onOpenFile(file) },
+                onShareFile = { onShareFile(file) },
+                onDeleteFile = { onDeleteFile(file) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SavedDownloadCard(
+    file: DownloadedFile,
+    onOpenFile: () -> Unit,
+    onShareFile: () -> Unit,
+    onDeleteFile: () -> Unit
+) {
+    val context = LocalContext.current
+    val isVideo = file.mimeType.startsWith("video/")
+    val isImage = file.mimeType.startsWith("image/")
+    val thumbnailModel = remember(file.contentUri, isVideo, isImage) {
+        if (isVideo || isImage) {
+            ImageRequest.Builder(context)
+                .data(file.contentUri)
+                .apply {
+                    if (isVideo) {
+                        decoderFactory { result, options, _ ->
+                            VideoFrameDecoder(result.source, options)
+                        }
+                        videoFrameMillis(1000)
+                    }
+                }
+                .crossfade(true)
+                .build()
+        } else {
+            null
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(88.dp)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(onClick = onOpenFile),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Icon(
+                    imageVector = when {
+                        file.mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
+                        isImage -> Icons.Rounded.Image
+                        else -> Icons.Rounded.VideoFile
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(26.dp)
+                )
+
+                if (thumbnailModel != null) {
+                    AsyncImage(
+                        model = thumbnailModel,
+                        contentDescription = "Open ${file.title}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                if (isVideo) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .background(Color.Black.copy(alpha = 0.62f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = when {
-                                file.mimeType.startsWith("audio/") -> Icons.Rounded.AudioFile
-                                file.mimeType.startsWith("image/") -> Icons.Rounded.Image
-                                else -> Icons.Rounded.VideoFile
-                            },
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = file.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "${file.presetLabel} • ${formatFileSize(file.sizeBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    IconButton(onClick = { onOpenFile(file) }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Open file"
-                        )
-                    }
-
-                    IconButton(onClick = { onShareFile(file) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Share file"
-                        )
-                    }
-
-                    IconButton(onClick = { onDeleteFile(file) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete file",
-                            tint = MaterialTheme.colorScheme.error
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Play ${file.title}",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenFile)
+            ) {
+                Text(
+                    text = file.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "${file.presetLabel} • ${formatFileSize(file.sizeBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            IconButton(onClick = onShareFile) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = "Share file"
+                )
+            }
+
+            IconButton(onClick = onDeleteFile) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete file",
+                    tint = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
